@@ -48,6 +48,8 @@ push to the repository and branch set by `GIT_REPO_URL` and
   alternative judge.
 - AWS CLI v2, kubectl, Terraform >= 1.5, Git, and Docker (or Podman or Finch)
 - Python 3 with PyYAML (`pip install pyyaml`) for `setup-evaluation.sh`
+- To change anything under `gitops/`, fork this repository and set `GIT_REPO_URL` and
+  `GIT_TARGET_REVISION` in `config.env` to your fork and branch (Argo CD deploys from Git)
 
 ## What gets deployed
 
@@ -183,8 +185,8 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
   the observability patterns sample. Restrict it with
   `cluster_endpoint_public_access_cidrs` in `terraform/cluster/main.tf` if needed.
 - **Demo scope.** Single replicas, in-cluster Postgres/ClickHouse/MinIO with
-  EBS volumes, and floating `langfuse/langfuse:3` image tags. For production,
-  pin image versions, use managed data stores, and run 2+ replicas.
+  EBS volumes. Langfuse is pinned to the tested version (3.227.1); review image
+  versions before production use, use managed data stores, and run 2+ replicas.
 
 ## Troubleshooting
 

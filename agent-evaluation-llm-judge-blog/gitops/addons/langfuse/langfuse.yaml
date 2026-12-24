@@ -88,7 +88,7 @@ spec:
           command: ['sh', '-c', 'until nc -z langfuse-postgres 5432; do sleep 2; done']
       containers:
         - name: langfuse
-          image: langfuse/langfuse:3
+          image: langfuse/langfuse:3.227.1   # version tested with this sample
           ports:
             - containerPort: 3000
           envFrom:
@@ -181,7 +181,7 @@ spec:
     spec:
       containers:
         - name: worker
-          image: langfuse/langfuse-worker:3
+          image: langfuse/langfuse-worker:3.227.1
           envFrom:
             - configMapRef:
                 name: langfuse-config

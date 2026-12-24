@@ -28,6 +28,6 @@ agents:
   modelAlias: "bedrock/us.anthropic.claude-sonnet-5"
 
 gitops:
-  repoURL: https://github.com/dshamanthreddy/containers-blog-maelstrom.git
-  targetRevision: agent-evaluation-llm-judge-blog
+  repoURL: https://github.com/aws-samples/containers-blog-maelstrom.git
+  targetRevision: main
   basePath: agent-evaluation-llm-judge-blog
