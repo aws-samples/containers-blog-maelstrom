@@ -157,6 +157,15 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
 └── scripts/                   # setup-*, generate-traffic, verify-*, teardown
 ```
 
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Agents return HTTP 500; Bifrost logs `virtual_key_required` | Bifrost v1.6.x turns virtual-key enforcement back on when its pod restarts. Run `./scripts/reseed-bifrost.sh`. |
+| No scores; worker logs `LLM base URL validation blocked` | The Langfuse worker started before it had the Bifrost allowlist. `setup-evaluation.sh` restarts it; or run `kubectl rollout restart deploy/langfuse-worker -n observability`. |
+| Pods restart during a demo | EKS Auto Mode consolidates underused nodes. The sample's single-replica pods carry `karpenter.sh/do-not-disrupt: "true"`; for production, run 2+ replicas with a PodDisruptionBudget instead. |
+| Langfuse sign-in redirects to an unknown host | `NEXTAUTH_URL` must match how you reach Langfuse (`http://localhost:3000` with the port-forward above). |
+
 ## Cleanup
 
 ```bash

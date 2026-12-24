@@ -169,7 +169,13 @@ def main(config_path, thresholds_path):
                 # PATCH needs "target" to validate the filter and mapping.
                 patch = {k: body[k] for k in ("evaluator", "target", "enabled", "sampling", "filter", "mapping")}
                 patch["evaluator"] = {k: v for k, v in body["evaluator"].items() if k != "type"}
-                api("PATCH", f"/api/public/unstable/evaluation-rules/{rules[rule_name]['id']}", patch)
+                rule_id = rules[rule_name]["id"]
+                if rules[rule_name].get("status") == "paused":
+                    # Langfuse pauses a rule after judge errors (for example
+                    # LLM_CONNECTION_AUTH_INVALID). Toggle it to resume.
+                    print(f"  ! {rule_name} was paused ({rules[rule_name].get('pausedReason')}); resuming")
+                    api("PATCH", f"/api/public/unstable/evaluation-rules/{rule_id}", {"enabled": False})
+                api("PATCH", f"/api/public/unstable/evaluation-rules/{rule_id}", patch)
             else:
                 api("POST", "/api/public/unstable/evaluation-rules", body)
             print(f"  {a_name:<20} {ev['name']:<18} {ev.get('judge', judge_name):<14} {sampling:<9} {bar} ({level})")

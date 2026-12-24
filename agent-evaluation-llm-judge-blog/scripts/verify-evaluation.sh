@@ -32,7 +32,8 @@ def get(path):
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 for rule in get("/api/public/unstable/evaluation-rules?limit=50")["data"]:
-    print(f"  {rule['name']:<45} sampling={rule.get('sampling')} status={rule.get('status') or rule.get('enabled')}")
+    paused = f"  ⚠ {rule.get('pausedReason')} (re-run setup-evaluation.sh to resume)" if rule.get("status") == "paused" else ""
+    print(f"  {rule['name']:<45} sampling={rule.get('sampling')} status={rule.get('status')}{paused}")
 
 since = (datetime.now(timezone.utc) - timedelta(minutes=int(os.environ["MINUTES"]))).strftime("%Y-%m-%dT%H:%M:%SZ")
 scores, page = [], 1
