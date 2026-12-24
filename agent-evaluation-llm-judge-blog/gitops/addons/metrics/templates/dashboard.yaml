@@ -1,0 +1,11 @@
+# Picked up by the Grafana dashboard sidecar (label grafana_dashboard=1).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-evaluation-dashboard
+  namespace: observability
+  labels:
+    grafana_dashboard: "1"
+data:
+  agent-evaluation.json: |-
+{{ .Files.Get "dashboards/agent-evaluation.json" | indent 4 }}

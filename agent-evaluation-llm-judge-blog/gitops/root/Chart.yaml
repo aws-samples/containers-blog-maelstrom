@@ -1,0 +1,4 @@
+apiVersion: v2
+name: agent-eval-root
+version: 2.0.0
+description: ArgoCD app-of-apps — agents, Bifrost, Langfuse evaluation, metrics and Grafana

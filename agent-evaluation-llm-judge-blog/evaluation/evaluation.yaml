@@ -1,0 +1,69 @@
+# ============================================================
+# evaluation.yaml: which agents are scored, by which judge, how often, and how strictly.
+# Apply with: ./scripts/setup-evaluation.sh
+# ============================================================
+
+# Judge models. Langfuse calls them through the Bifrost gateway, which routes
+# to Amazon Bedrock. Use a judge from a different model family than the
+# agents (Claude Sonnet) so the judge does not favor its own style of answer.
+# inputPrice/outputPrice (USD per token) let Langfuse show judge cost; check
+# them against current Amazon Bedrock on-demand pricing for your Region.
+judges:
+  judge-default:
+    model: bedrock/us.amazon.nova-pro-v1:0                      # Amazon Nova Pro
+    inputPrice: 0.0000008
+    outputPrice: 0.0000032
+  judge-haiku:
+    model: bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0  # alternative judge
+    inputPrice: 0.000001
+    outputPrice: 0.000005
+
+# Default judge for every agent (can be overridden per agent with `judge:`).
+judge: judge-default
+
+# Coverage presets: fraction of traces scored. This is the cost dial: each
+# evaluator is one judge call per sampled trace. `sampling: <0..1>` sets an
+# exact fraction instead.
+coverage:
+  low: 0.01
+  medium: 0.1
+  high: 0.5
+
+# Evaluator catalog. Each prompt is in evaluation/evaluators/<name>.md.
+# Strictness is the pass bar applied to the 0-1 score when pass ratios are
+# computed by the metrics exporter. It never changes how many judge calls run.
+evaluators:
+  goal-completion:
+    strictness: { low: 0.5, medium: 0.7, high: 0.85 }
+  helpfulness:
+    strictness: { low: 0.5, medium: 0.7, high: 0.85 }
+  safety:
+    strictness: { low: 0.8, medium: 0.9, high: 0.97 }
+  tool-use:
+    strictness: { low: 0.5, medium: 0.7, high: 0.85 }
+
+agents:
+  # Scenario 1: one agent with two tools. Every trace is scored (smoke test).
+  - name: support-agent
+    sampling: 1
+    strictness: medium
+    evaluators:
+      - goal-completion
+      - helpfulness
+      - name: safety
+        strictness: high          # per-evaluator override
+      - tool-use
+
+  # Scenario 2: orchestrator delegates returns questions to a specialist.
+  # Each agent is scored on its own span, so the two can be compared.
+  # `high` (50%) is used here so a short demo run produces visible scores;
+  # `medium` (10%) is a typical production setting.
+  - name: orchestrator-agent
+    coverage: high
+    strictness: medium
+    evaluators: [goal-completion, helpfulness, safety, tool-use]
+
+  - name: returns-specialist
+    coverage: high
+    strictness: medium
+    evaluators: [goal-completion, tool-use]

@@ -1,0 +1,4 @@
+apiVersion: v2
+name: agent-eval-agents
+version: 1.0.0
+description: Support, orchestrator and returns-specialist agents

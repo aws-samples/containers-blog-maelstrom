@@ -1,0 +1,91 @@
+{{- range .Values.agents }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .name }}-sa
+  namespace: agents
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  namespace: agents
+  labels:
+    app: {{ .name }}
+    app.kubernetes.io/component: agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .name }}
+  template:
+    metadata:
+      annotations:
+        # EKS Auto Mode consolidates underused nodes by evicting pods. These
+        # single-replica demo components would drop requests mid-run, so opt
+        # them out. Remove for production and run 2+ replicas with a PDB instead.
+        karpenter.sh/do-not-disrupt: "true"
+      labels:
+        app: {{ .name }}
+        app.kubernetes.io/component: agent
+    spec:
+      serviceAccountName: {{ .name }}-sa
+      containers:
+        - name: agent
+          image: {{ if $.Values.ecrRepo }}{{ $.Values.ecrRepo }}/agent-eval/{{ .name }}:{{ $.Values.imageTag }}{{ else }}{{ .name }}:{{ $.Values.imageTag }}{{ end }}
+          ports:
+            - containerPort: {{ .port }}
+          env:
+            - name: AGENT_NAME
+              value: {{ .name }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ .name }}
+            # Traces go directly to Langfuse over OTLP/HTTP.
+            - name: LANGFUSE_BASE_URL
+              value: "http://langfuse-web.observability:3000"
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-api-keys
+                  key: LANGFUSE_PUBLIC_KEY
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-api-keys
+                  key: LANGFUSE_SECRET_KEY
+            # All model calls go through the Bifrost gateway.
+            - name: BIFROST_ENDPOINT
+              value: "http://bifrost.observability:8080"
+            - name: BIFROST_MODEL_ALIAS
+              value: "{{ $.Values.modelAlias }}"
+            - name: AWS_REGION
+              value: {{ $.Values.region }}
+            {{- with .env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .port }}
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "500m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  namespace: agents
+spec:
+  selector:
+    app: {{ .name }}
+  ports:
+    - port: 8080
+      targetPort: {{ .port }}
+{{- end }}

@@ -1,0 +1,31 @@
+clusterName: agent-eval
+region: us-west-2
+
+# Image defaults, overridden by setup-agents.sh through Argo CD Helm parameters.
+imageTag: "latest"
+ecrRepo: ""
+
+# Model alias the agents send to Bifrost (and that Langfuse records on the
+# generation spans). Set from config.env (BIFROST_MODEL_ALIAS) by the root app.
+modelAlias: "bedrock/us.anthropic.claude-sonnet-5"
+
+# All agents send traces directly to Langfuse (the decentralized pattern from
+# the observability patterns post). Each agent's "<name>.request" span is what
+# the evaluation rules score.
+#   Scenario 1: support-agent (one agent, two tools)
+#   Scenario 2: orchestrator-agent delegates to returns-specialist
+agents:
+  - name: support-agent
+    module: support_agent
+    port: 8080
+
+  - name: orchestrator-agent
+    module: orchestrator_agent
+    port: 8080
+    env:
+      - name: SPECIALIST_URL
+        value: "http://returns-specialist.agents:8080"
+
+  - name: returns-specialist
+    module: returns_specialist
+    port: 8080
