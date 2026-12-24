@@ -262,7 +262,8 @@
           },
           "expr": "agent_eval_score_avg{agent=~\"$agent\"}",
           "legendFormat": "avg",
-          "instant": true
+          "instant": true,
+          "format": "table"
         },
         {
           "refId": "B",
@@ -272,7 +273,8 @@
           },
           "expr": "agent_eval_threshold{agent=~\"$agent\"}",
           "legendFormat": "threshold",
-          "instant": true
+          "instant": true,
+          "format": "table"
         },
         {
           "refId": "C",
@@ -282,7 +284,8 @@
           },
           "expr": "agent_eval_scores_in_window{agent=~\"$agent\"}",
           "legendFormat": "scored",
-          "instant": true
+          "instant": true,
+          "format": "table"
         }
       ],
       "fieldConfig": {
@@ -297,9 +300,23 @@
                 "value": null
               }
             ]
-          }
+          },
+          "decimals": 2
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "scores"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "options": {},
       "transformations": [
@@ -314,9 +331,14 @@
               "Time": true,
               "__name__": true,
               "instance": true,
-              "job": true,
-              "service_name": true,
-              "service_instance_id": true
+              "job": true
+            },
+            "indexByName": {
+              "agent": 0,
+              "evaluator": 1,
+              "Value #A": 2,
+              "Value #B": 3,
+              "Value #C": 4
             },
             "renameByName": {
               "Value #A": "avg score",
