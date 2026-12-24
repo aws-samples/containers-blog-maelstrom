@@ -260,7 +260,7 @@
             "type": "grafana-amazonprometheus-datasource",
             "uid": "amp"
           },
-          "expr": "agent_eval_score_avg{agent=~\"$agent\"}",
+          "expr": "max by (agent, evaluator) (agent_eval_score_avg{agent=~\"$agent\"})",
           "legendFormat": "avg",
           "instant": true,
           "format": "table"
@@ -271,7 +271,7 @@
             "type": "grafana-amazonprometheus-datasource",
             "uid": "amp"
           },
-          "expr": "agent_eval_threshold{agent=~\"$agent\"}",
+          "expr": "max by (agent, evaluator) (agent_eval_threshold{agent=~\"$agent\"})",
           "legendFormat": "threshold",
           "instant": true,
           "format": "table"
@@ -282,7 +282,7 @@
             "type": "grafana-amazonprometheus-datasource",
             "uid": "amp"
           },
-          "expr": "agent_eval_scores_in_window{agent=~\"$agent\"}",
+          "expr": "max by (agent, evaluator) (agent_eval_scores_in_window{agent=~\"$agent\"})",
           "legendFormat": "scored",
           "instant": true,
           "format": "table"
