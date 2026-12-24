@@ -19,6 +19,9 @@ spec:
       releaseName: otel-collector
       valuesObject:
         mode: deployment
+        # Keep this single replica in place during EKS Auto Mode node consolidation.
+        podAnnotations:
+          karpenter.sh/do-not-disrupt: "true"
         replicaCount: 1
         image:
           repository: otel/opentelemetry-collector-contrib

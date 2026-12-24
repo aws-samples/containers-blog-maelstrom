@@ -12,6 +12,11 @@ spec:
       app: eval-exporter
   template:
     metadata:
+      annotations:
+        # EKS Auto Mode consolidates underused nodes by evicting pods. These
+        # single-replica demo components would drop requests mid-run, so opt
+        # them out. Remove for production and run 2+ replicas with a PDB instead.
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: eval-exporter
     spec:

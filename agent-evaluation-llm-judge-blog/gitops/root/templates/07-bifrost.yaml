@@ -25,6 +25,9 @@ spec:
       valuesObject:
         image:
           tag: "v1.6.10"
+        # Keep this single replica in place during EKS Auto Mode node consolidation.
+        podAnnotations:
+          karpenter.sh/do-not-disrupt: "true"
         serviceAccount:
           create: true
           name: bifrost

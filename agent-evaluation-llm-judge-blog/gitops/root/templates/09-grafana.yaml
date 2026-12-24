@@ -21,6 +21,9 @@ spec:
         serviceAccount:
           create: true
           name: grafana
+        # Keep this single replica in place during EKS Auto Mode node consolidation.
+        podAnnotations:
+          karpenter.sh/do-not-disrupt: "true"
         service:
           type: ClusterIP
         admin:

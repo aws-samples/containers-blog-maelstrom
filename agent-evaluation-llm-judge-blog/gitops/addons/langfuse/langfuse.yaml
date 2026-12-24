@@ -76,6 +76,8 @@ spec:
       app: langfuse-web
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-web
         app.kubernetes.io/name: langfuse
@@ -171,6 +173,8 @@ spec:
       app: langfuse-worker
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-worker
         app.kubernetes.io/name: langfuse
@@ -205,6 +209,8 @@ spec:
       app: langfuse-postgres
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-postgres
     spec:
@@ -267,6 +273,8 @@ spec:
       app: langfuse-clickhouse
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-clickhouse
     spec:
@@ -331,6 +339,8 @@ spec:
       app: langfuse-redis
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-redis
     spec:
@@ -371,6 +381,8 @@ spec:
       app: langfuse-minio
   template:
     metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
       labels:
         app: langfuse-minio
     spec:
