@@ -37,6 +37,8 @@ PROVIDER = "bifrost"
 RULE_NAME = re.compile(r"^[a-z0-9-]+:[a-z0-9-]+(--[a-z0-9-]+)?$")  # <agent>:<evaluator>
 
 # Where each evaluator prompt variable comes from on the "<agent>.request" span.
+# metadata.tool_calls / metadata.available_tools are JSON strings set by the
+# agent runtime.
 VARIABLE_SOURCES = {
     "input": {"source": "input"},
     "output": {"source": "output"},
@@ -157,11 +159,16 @@ def main(config_path, thresholds_path):
                 "target": "observation",
                 "enabled": True,
                 "sampling": sampling,
-                "filter": [{"type": "string", "column": "name", "operator": "=", "value": f"{a_name}.request"}],
+                # Only the "<agent>.request" span carries a top-level "agent" metadata
+                # key (set by agents/shared/agent_runtime.py), so this matches
+                # exactly one observation per request for this agent.
+                "filter": [{"type": "stringObject", "column": "metadata", "key": "agent", "operator": "=", "value": a_name}],
                 "mapping": [{"variable": v, **VARIABLE_SOURCES[v]} for v in evaluator_vars[family]],
             }
             if rule_name in rules:
-                patch = {k: body[k] for k in ("evaluator", "enabled", "sampling", "filter", "mapping")}
+                # PATCH needs "target" to validate the filter and mapping.
+                patch = {k: body[k] for k in ("evaluator", "target", "enabled", "sampling", "filter", "mapping")}
+                patch["evaluator"] = {k: v for k, v in body["evaluator"].items() if k != "type"}
                 api("PATCH", f"/api/public/unstable/evaluation-rules/{rules[rule_name]['id']}", patch)
             else:
                 api("POST", "/api/public/unstable/evaluation-rules", body)

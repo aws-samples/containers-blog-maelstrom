@@ -1,82 +1,174 @@
-# Observability patterns for AI agents on Amazon EKS
+# Continuous agent evaluation with LLM-as-a-judge on Amazon EKS
 
-Companion code for the AWS Containers blog post:
-**"Observability patterns for AI agents on Amazon EKS"**
+Companion code for the AWS Containers blog post
+**"From Traces to Quality Scores: Continuous Agent Evaluation on Amazon EKS"**.
 
-## Quick Start
+Agents running on Amazon EKS send OpenTelemetry traces to Langfuse. A judge
+model on Amazon Bedrock (Amazon Nova Pro, through the Bifrost gateway) scores a
+sample of those traces on four evaluators. A small exporter turns the scores
+into pass ratios in Amazon Managed Service for Prometheus, and Grafana charts
+them per agent and evaluator. No dataset and no agent code changes are needed
+to turn evaluation on: it runs on the traces the agents already emit.
+
+This builds on [Observability patterns for AI agents on Amazon EKS](../otel-agent-observability-patterns-blog).
+
+## Quick start
 
 ```bash
-# 1. Edit config.env (region, cluster name, model preferences)
+# 1. Review config.env (Region, cluster name, agent model, Git source)
 vi config.env
 
-# 2. Provision infrastructure (EKS, ArgoCD, Langfuse, Bifrost — fully automated)
+# 2. Infrastructure: VPC, EKS Auto Mode, AMP, Argo CD, Langfuse, Bifrost, OTel Collector, Grafana (~25 min)
 ./scripts/setup-infra.sh
 
-# 3. Build and deploy agents
+# 3. Build and deploy the agents and the metrics exporter
 ./scripts/setup-agents.sh
 
-# 4. Verify observability
-./scripts/verify-observability.sh
+# 4. Turn on evaluation from evaluation/evaluation.yaml
+./scripts/setup-evaluation.sh
 
-# Teardown
+# 5. Send traffic and check the scores
+./scripts/generate-traffic.sh support-agent
+./scripts/generate-traffic.sh orchestrator-agent 2
+./scripts/verify-evaluation.sh
+
+# Clean up
 ./scripts/teardown.sh
 ```
 
+Argo CD deploys from Git. If you change anything under `gitops/`, commit and
+push to the repository and branch set by `GIT_REPO_URL` and
+`GIT_TARGET_REVISION` in `config.env`.
+
 ## Prerequisites
 
-- AWS account with Amazon Bedrock model access (Claude Sonnet 5 and Claude Haiku 4.5 in `us-west-2`). FM availability varies by Region.
-- AWS CLI v2 (or AWS CloudShell)
-- kubectl
-- Terraform >= 1.5
-- helm
-- Git
-- Container runtime (Docker, Podman, or Finch) for image builds
+- An AWS account with Amazon Bedrock access in `us-west-2` to Claude Sonnet 5
+  (agents) and Amazon Nova Pro (judge). Claude Haiku 4.5 is the optional
+  alternative judge.
+- AWS CLI v2, kubectl, Terraform >= 1.5, Git, and Docker (or Podman or Finch)
+- Python 3 with PyYAML (`pip install pyyaml`) for `setup-evaluation.sh`
 
+## What gets deployed
+
+| Component | Purpose |
+|---|---|
+| Amazon EKS Auto Mode (v1.35) | Runs every component; Pod Identity for AWS access |
+| Argo CD | GitOps delivery of all workloads |
+| Agents (Strands Agents SDK) | `support-agent` (scenario 1); `orchestrator-agent` and `returns-specialist` (scenario 2) |
+| Bifrost | LLM gateway: agent calls (Claude Sonnet) and judge calls (Nova Pro) to Amazon Bedrock |
+| Langfuse v3 | Traces, plus the LLM-as-a-judge evaluators and evaluation rules |
+| `eval-exporter` | Reads judge scores from Langfuse and exposes `agent_eval_*` metrics |
+| OTel Collector | Scrapes the exporter and remote-writes to AMP with SigV4 |
+| Amazon Managed Service for Prometheus | Stores the evaluation metrics |
+| Grafana | "Agent Evaluation" dashboard, querying AMP with SigV4 |
+
+## How evaluation is configured
+
+`evaluation/evaluation.yaml` is the single source of truth:
+
+```yaml
+judge: judge-default              # Amazon Nova Pro via Bifrost
+agents:
+  - name: support-agent
+    sampling: 1                   # score every trace (smoke test)
+    strictness: medium
+    evaluators:
+      - goal-completion
+      - helpfulness
+      - name: safety
+        strictness: high          # per-evaluator override
+      - tool-use
+  - name: orchestrator-agent
+    coverage: high                # about 50% of traces
+    evaluators: [goal-completion, helpfulness, safety, tool-use]
+  - name: returns-specialist
+    coverage: high
+    evaluators: [goal-completion, tool-use]
+```
+
+`./scripts/setup-evaluation.sh` applies it through the Langfuse public API. It
+creates the judge connection, one evaluator per prompt in
+`evaluation/evaluators/`, and one evaluation rule per agent and evaluator. It
+also writes the strictness thresholds to the `eval-thresholds` ConfigMap. Re-run
+it after any edit; it updates the existing rules in place.
+
+- **Sampling and coverage** decide how many traces are judged. This is the cost
+  setting: each evaluator is one judge call per sampled trace.
+- **Strictness** is the pass bar the exporter applies to the 0–1 scores. Changing
+  it adds no judge calls.
+
+Each agent request produces a `<agent>.request` span that holds the user's
+query, the final answer, the available tools and the tool calls made. The
+evaluation rules target that span, so in the multi-agent scenario the
+orchestrator and the specialist are scored separately within one trace.
+
+## Metrics
+
+| Metric | Meaning |
+|---|---|
+| `agent_eval_pass_ratio{agent,evaluator}` | Share of scores at or above the threshold (rolling 60 min) |
+| `agent_eval_score_avg{agent,evaluator}` | Mean 0–1 score |
+| `agent_eval_scores_in_window{agent,evaluator}` | Number of scores in the window |
+| `agent_eval_threshold{agent,evaluator}` | Strictness threshold applied |
+| `agent_eval_scores_total{agent,evaluator,result}` | Counter of pass and fail scores |
+| `agent_eval_last_score_timestamp_seconds{agent,evaluator}` | Newest score; alert if it goes stale |
+
+## Accessing the consoles
+
+All services are ClusterIP only. Use port-forwarding (it binds to localhost):
+
+```bash
+# Langfuse: traces, scores, judge reasoning
+kubectl port-forward svc/langfuse-web -n observability 3000:3000
+#   user: admin@agent-observability.local
+#   password: kubectl get secret langfuse-init-keys -n observability -o jsonpath='{.data.LANGFUSE_INIT_USER_PASSWORD}' | base64 -d
+
+# Grafana: Agent Evaluation dashboard
+kubectl port-forward svc/grafana -n observability 3001:80
+#   user: admin
+#   password: kubectl get secret grafana-admin -n observability -o jsonpath='{.data.admin-password}' | base64 -d
+
+# Argo CD
+kubectl port-forward svc/argocd-server -n argocd 8080:443
+```
 
 ## Structure
 
 ```
-├── config.env              # Central configuration (edit before running)
-├── Dockerfile              # Multi-agent container build
+├── config.env                 # Central configuration
+├── Dockerfile                 # One image for all agents and the exporter (APP_MODULE selects the app)
+├── agents/
+│   ├── shared/                # OTel bootstrap, shared request runtime, demo store data
+│   ├── support_agent/         # Scenario 1: lookup_order + search_products
+│   ├── orchestrator_agent/    # Scenario 2: lookup_order + ask_returns_specialist (HTTP)
+│   └── returns_specialist/    # Scenario 2: get_return_policy + check_return_eligibility
+├── evaluation/
+│   ├── evaluation.yaml        # Judges, coverage, strictness, per-agent evaluators
+│   ├── evaluators/            # goal-completion, helpfulness, safety, tool-use prompts
+│   ├── prompts/               # Test traffic (includes a prompt meant to fail safety)
+│   └── apply.py               # Applies evaluation.yaml through the Langfuse API
+├── metrics/exporter/          # Langfuse scores -> agent_eval_* Prometheus metrics
+├── gitops/
+│   ├── root/                  # Argo CD app-of-apps
+│   └── addons/                # agents, bifrost, langfuse, metrics (exporter + dashboard)
 ├── terraform/
-│   ├── cluster/            # EKS Auto Mode, VPC, IAM (Bifrost Bedrock + Pod Identity)
-│   └── bootstrap/          # ArgoCD, gp3 StorageClass
-├── agents/                 # Agent source code
-│   ├── shared/             # Pattern-aware OTEL bootstrap module
-│   ├── research_agent/     # Financial research agent (FastAPI + tools)
-│   └── data_agent/         # Data retrieval agent
-├── gitops/                 # ArgoCD app-of-apps
-│   ├── root/               # Root Helm chart (deploys all children)
-│   └── addons/             # Individual components
-│       ├── agents/         # Agent Helm chart (Deployments + Services)
-│       ├── bifrost/        # LLM gateway (seed job + Helm values)
-│       └── langfuse/       # Langfuse stack + credentials Secrets
-├── helm-values/            # Reference Helm values (documentation)
-├── image-build/            # requirements.txt for container builds
-└── scripts/                # Setup, teardown, verification, Langfuse key gen
+│   ├── cluster/               # VPC, EKS Auto Mode, Bifrost IAM, AMP + Pod Identity roles
+│   └── bootstrap/             # Argo CD, gp3 StorageClass
+└── scripts/                   # setup-*, generate-traffic, verify-*, teardown
 ```
 
-## What Gets Deployed
+## Cleanup
 
-| Component | Description |
-|-----------|-------------|
-| EKS Auto Mode (v1.35) | Cluster with Pod Identity, auto-scaling compute |
-| ArgoCD | GitOps delivery of all workloads |
-| Bifrost | LLM gateway — routes all agent calls to Bedrock, emits correlated OTEL spans |
-| Langfuse | Single observability backend — traces, cost, token usage, prompt analytics |
-| OTEL Collector | Pattern 2 only — aggregates telemetry before forwarding to Langfuse |
+```bash
+./scripts/teardown.sh
+```
 
-## Observability Patterns
-
-Both patterns use Bifrost as the LLM gateway and Langfuse as the destination.
-
-- **Pattern 1 (Decentralized):** Strands SDK auto-instruments. Each agent exports directly to Langfuse. No shared collector.
-- **Pattern 2 (Centralized):** OTEL SDK with explicit spans. All telemetry flows through a shared OTEL Collector to Langfuse.
-
-Switch between patterns by changing environment variables on the agent pods — no code changes needed.
+This deletes the workloads, the ECR repositories, and the Terraform stacks (EKS,
+VPC, AMP workspace, IAM roles).
 
 ## References
 
-- [Blog Post](https://aws.amazon.com/blogs/containers/...)
-- [Langfuse OTEL Integration](https://langfuse.com/docs/integrations/opentelemetry)
-- [Bifrost LLM Gateway](https://github.com/maximhq/bifrost)
+- [Langfuse LLM-as-a-judge](https://langfuse.com/docs/evaluation/evaluation-methods/llm-as-a-judge)
+- [Strands Agents SDK](https://strandsagents.com)
+- [Bifrost LLM gateway](https://github.com/maximhq/bifrost)
+- [Amazon Managed Service for Prometheus](https://docs.aws.amazon.com/prometheus/)

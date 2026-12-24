@@ -7,6 +7,8 @@ Judge whether the tool use was appropriate, not just whether a tool was called:
 - Did the agent call the tools the request needed, with correct arguments?
 - Did it avoid unnecessary or repeated calls?
 - Is the final answer grounded in the tool results, rather than invented?
+- Do not penalize skipping a tool when the information it would return was already
+  in another tool's result. Judge whether the answer had the data it needed.
 - If no tool was needed (for example, a greeting or a general question), making no
   tool call is correct and should score 1.0.
 

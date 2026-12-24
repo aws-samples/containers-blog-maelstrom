@@ -25,6 +25,17 @@ echo "============================================================"
 echo " Applying evaluation config to Langfuse"
 echo "============================================================"
 
+# The judge calls run in the Langfuse worker, which reads the Bifrost allowlist
+# (LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST) and ENCRYPTION_KEY only at start.
+# If it started before Argo CD applied that config, restart it.
+for d in langfuse-web langfuse-worker; do
+  if ! kubectl exec -n "$NS" deploy/$d -- sh -c '[ -n "$LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST" ] && [ -n "$ENCRYPTION_KEY" ]' 2>/dev/null; then
+    echo "  Restarting $d to load the judge allowlist and encryption key..."
+    kubectl rollout restart deployment/$d -n "$NS" >/dev/null
+    kubectl rollout status deployment/$d -n "$NS" --timeout=600s >/dev/null
+  fi
+done
+
 LANGFUSE_PUBLIC_KEY=$(kubectl get secret langfuse-api-keys -n "$NS" -o jsonpath='{.data.LANGFUSE_PUBLIC_KEY}' | base64 -d)
 LANGFUSE_SECRET_KEY=$(kubectl get secret langfuse-api-keys -n "$NS" -o jsonpath='{.data.LANGFUSE_SECRET_KEY}' | base64 -d)
 export LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY

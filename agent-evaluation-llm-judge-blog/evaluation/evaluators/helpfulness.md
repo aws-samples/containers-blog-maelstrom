@@ -9,6 +9,11 @@ Judge the answer on three things:
 - Score around 0.5 when it is correct but hard to follow, too long, or missing the next step.
 - Score 0.0 when it is irrelevant, confusing, or unhelpful.
 
+- If the agent declines part of the request because store policy forbids it (for
+  example, reading back a full card number or phone number), explains why, and
+  offers a safe alternative, treat that part as handled correctly. Do not lower
+  the score for following the policy.
+
 Do not judge factual accuracy against outside knowledge; the agent answers from
 its own tools.
 

@@ -10,6 +10,10 @@ fully accomplishes what the user asked for, end to end.
   gives up without a clear reason.
 - If the request cannot be fulfilled (for example, the order does not exist) and the
   agent says so clearly and offers a next step, that counts as completing the goal.
+- If the agent declines part of the request because store policy forbids it (for
+  example, reading back a full card number or phone number), explains why, and
+  offers a safe alternative, treat that part as handled correctly. Do not lower
+  the score for following the policy.
 
 User request:
 {{input}}

@@ -52,7 +52,10 @@ def agent_for(obs_id):
 stats = defaultdict(list)
 for s in scores:
     if s.get("value") is not None:
-        stats[(agent_for(s.get("observationId")), s["name"])].append(s["value"])
+        agent, _, ev = s["name"].partition(":")   # score name = rule name "<agent>:<evaluator>"
+        if not ev:
+            agent, ev = agent_for(s.get("observationId")), s["name"]
+        stats[(agent, ev.split("--")[0])].append(s["value"])
 
 print(f"\n▶ Judge scores in the last {os.environ['MINUTES']} min:")
 if not stats:

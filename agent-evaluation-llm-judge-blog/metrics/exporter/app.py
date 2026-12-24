@@ -1,8 +1,9 @@
 """Evaluation metrics exporter: Langfuse judge scores -> Prometheus metrics.
 
 Every POLL_SECONDS the exporter reads the LLM-as-a-judge scores Langfuse wrote
-in the last WINDOW_MINUTES, works out which agent each score belongs to (from
-the "<agent>.request" observation it was attached to), applies the strictness
+in the last WINDOW_MINUTES, works out which agent and evaluator each score
+belongs to (scores are named after their evaluation rule, "<agent>:<evaluator>"),
+applies the strictness
 threshold for that agent and evaluator, and exposes the results on /metrics:
 
   agent_eval_pass_ratio{agent,evaluator}            share of scores >= threshold
@@ -78,6 +79,16 @@ def _agent_for(observation_id: str | None) -> str:
     return _agent_by_observation[observation_id]
 
 
+def _labels(score: dict) -> tuple[str, str]:
+    """Score name is the rule name: "<agent>:<evaluator>[--<judge>]"."""
+    name = score["name"]
+    if ":" in name:
+        agent, evaluator = name.split(":", 1)
+    else:  # scores from rules not created by setup-evaluation.sh
+        agent, evaluator = _agent_for(score.get("observationId")), name
+    return agent, evaluator.split("--")[0]
+
+
 def _fetch_scores(since: datetime) -> list[dict]:
     scores, page = [], 1
     while True:
@@ -102,8 +113,7 @@ def poll_once() -> None:
     for s in scores:
         if s.get("value") is None:
             continue
-        agent = _agent_for(s.get("observationId"))
-        evaluator = s["name"].split("--")[0]  # "<evaluator>--<judge>" for non-default judges
+        agent, evaluator = _labels(s)
         key = (agent, evaluator)
         bar = thresholds.get(agent, {}).get(evaluator, DEFAULT_THRESHOLD)
         values[key].append(float(s["value"]))
