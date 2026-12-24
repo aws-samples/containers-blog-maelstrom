@@ -22,11 +22,23 @@ echo " Cluster: $CLUSTER_NAME | Region: $REGION"
 echo "============================================================"
 echo ""
 
-# Delete workloads first so ArgoCD-managed resources drain cleanly
+# Delete workloads first, and wait for their EBS volumes to be released.
+# Order matters: stop Argo CD from recreating resources, then delete the
+# namespaces, then wait until the EBS CSI driver has deleted every
+# PersistentVolume (Postgres, ClickHouse, MinIO, Bifrost). Destroying the
+# cluster before that leaves the EBS volumes behind, still billed.
 echo "▶ Deleting workloads..."
-kubectl delete namespace agents --ignore-not-found --timeout=60s 2>/dev/null || true
-kubectl delete namespace observability --ignore-not-found --timeout=60s 2>/dev/null || true
-echo "  Workloads deleted ✓"
+if kubectl get namespace argocd >/dev/null 2>&1; then
+  kubectl delete applications --all -n argocd --wait=true --timeout=120s >/dev/null 2>&1 || true
+fi
+for ns in agents observability; do
+  kubectl delete namespace "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+done
+kubectl wait --for=delete namespace/agents namespace/observability --timeout=600s >/dev/null 2>&1 || true
+echo "  Waiting for persistent volumes to be deleted..."
+kubectl wait --for=delete pv --all --timeout=600s >/dev/null 2>&1 || true
+REMAINING_PV=$(kubectl get pv --no-headers 2>/dev/null | wc -l | tr -d ' ')
+echo "  Workloads deleted ✓ (persistent volumes remaining: ${REMAINING_PV:-0})"
 echo ""
 
 # Destroy bootstrap (ArgoCD)
@@ -53,6 +65,18 @@ terraform destroy -auto-approve \
   -var="cluster_name=$CLUSTER_NAME" \
   -var="region=$REGION"
 echo "  Cluster destroyed ✓"
+echo ""
+
+# Safety net: unattached EBS volumes still tagged with this cluster (for
+# example, if the cluster was unreachable during the workload step).
+echo "▶ Checking for leftover EBS volumes..."
+LEFTOVER_VOLS=$(aws ec2 describe-volumes --region "$REGION" \
+  --filters "Name=tag:eks:eks-cluster-name,Values=$CLUSTER_NAME" "Name=status,Values=available" \
+  --query 'Volumes[].VolumeId' --output text 2>/dev/null || true)
+for v in $LEFTOVER_VOLS; do
+  aws ec2 delete-volume --region "$REGION" --volume-id "$v" && echo "  deleted $v"
+done
+echo "  EBS volumes cleaned up ✓"
 echo ""
 
 echo "============================================================"
