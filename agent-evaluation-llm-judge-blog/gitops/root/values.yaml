@@ -1,4 +1,4 @@
-clusterName: agent-observability
+clusterName: agent-eval
 region: us-west-2
 
 namespaces:
@@ -14,6 +14,11 @@ bifrost:
   # Without it Bifrost's span exports hit /api/public/otel and get HTTP 404.
   otelTarget: "http://langfuse-web.observability:3000/api/public/otel/v1/traces"
   otelProtocol: "http"
+
+# Amazon Managed Service for Prometheus workspace endpoint (ends with "/").
+# Set by setup-infra.sh from the Terraform output amp_endpoint.
+amp:
+  endpoint: ""
 
 agents:
   imageTag: "latest"

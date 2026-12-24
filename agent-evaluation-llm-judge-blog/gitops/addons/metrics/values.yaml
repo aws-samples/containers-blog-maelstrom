@@ -1,0 +1,7 @@
+# Overridden by the root app (from setup-agents.sh).
+imageTag: "latest"
+ecrRepo: ""
+
+# Rolling window for score aggregates, and how often Langfuse is polled.
+windowMinutes: 60
+pollSeconds: 60

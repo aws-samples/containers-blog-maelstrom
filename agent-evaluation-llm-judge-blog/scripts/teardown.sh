@@ -16,7 +16,7 @@ CLUSTER_NAME="$EKS_CLUSTER_NAME"
 REGION="$AWS_REGION"
 
 echo "============================================================"
-echo " OTEL Agent Observability — Teardown"
+echo " Agent Evaluation — Teardown"
 echo "============================================================"
 echo " Cluster: $CLUSTER_NAME | Region: $REGION"
 echo "============================================================"
@@ -38,8 +38,16 @@ terraform destroy -auto-approve \
 echo "  Bootstrap destroyed ✓"
 echo ""
 
+# ECR repositories created by setup-agents.sh (not managed by Terraform)
+echo "▶ Deleting ECR repositories..."
+for name in support-agent orchestrator-agent returns-specialist eval-exporter; do
+  aws ecr delete-repository --repository-name "agent-eval/$name" --region "$REGION" --force >/dev/null 2>&1 \
+    && echo "  deleted agent-eval/$name" || true
+done
+echo ""
+
 # Destroy cluster
-echo "▶ Destroying EKS cluster and networking..."
+echo "▶ Destroying EKS cluster, networking and the AMP workspace..."
 cd "$ROOT_DIR/terraform/cluster"
 terraform destroy -auto-approve \
   -var="cluster_name=$CLUSTER_NAME" \
@@ -48,5 +56,5 @@ echo "  Cluster destroyed ✓"
 echo ""
 
 echo "============================================================"
-echo " ✅ Teardown complete. No orphaned AWS resources."
+echo " ✅ Teardown complete. The EKS KMS key stays in "pending deletion" for the AWS-required waiting period."
 echo "============================================================"

@@ -17,3 +17,12 @@ output "region" {
 output "eks_version" {
   value = var.eks_version
 }
+
+output "amp_workspace_id" {
+  value = aws_prometheus_workspace.eval.id
+}
+
+# Prometheus-compatible base URL (append api/v1/remote_write or api/v1/query).
+output "amp_endpoint" {
+  value = aws_prometheus_workspace.eval.prometheus_endpoint
+}

@@ -3,8 +3,9 @@ set -euo pipefail
 
 #####################################################################
 # setup-agents.sh
-# Builds agent container images, tags with git SHA, pushes to ECR,
-# and patches the ArgoCD Application with the new image tags.
+# Builds the agent and metrics-exporter images, tags them with the git
+# SHA, pushes them to ECR, and patches the ArgoCD Application with the
+# new image tag.
 # No git push required — image tags are set via ArgoCD parameter overrides.
 #####################################################################
 
@@ -27,27 +28,30 @@ echo ""
 aws ecr get-login-password --region "$REGION" | \
   docker login --username AWS --password-stdin "$ECR_REPO"
 
-# Ensure ECR repos exist
-for agent in research-agent data-agent; do
-  aws ecr describe-repositories --repository-names "otel-agents/$agent" --region "$REGION" 2>/dev/null || \
-    aws ecr create-repository --repository-name "otel-agents/$agent" --region "$REGION"
-done
+# Image name -> Python module of the FastAPI app it runs.
+IMAGES="support-agent:agents.support_agent.app
+orchestrator-agent:agents.orchestrator_agent.app
+returns-specialist:agents.returns_specialist.app
+eval-exporter:metrics.exporter.app"
 
-# Build and push each agent from repo root (correct build context)
 cd "$ROOT_DIR"
 
-for agent in research_agent data_agent; do
-  AGENT_HYPHEN=$(echo "$agent" | tr '_' '-')
-  IMAGE="$ECR_REPO/otel-agents/$AGENT_HYPHEN:$IMAGE_TAG"
+# All images share one Dockerfile; build the layers once, then tag per app.
+echo "▶ Building base image..."
+docker build -t agent-eval-base:"$IMAGE_TAG" --platform linux/amd64 -f Dockerfile .
 
-  echo "▶ Building $AGENT_HYPHEN ($IMAGE)..."
-  docker build -t "$IMAGE" \
-    --platform linux/amd64 \
-    --build-arg AGENT_MODULE="$agent" \
-    -f Dockerfile .
+for entry in $IMAGES; do
+  NAME="${entry%%:*}"; MODULE="${entry#*:}"
+  REPO="agent-eval/$NAME"
+  IMAGE="$ECR_REPO/$REPO:$IMAGE_TAG"
+  aws ecr describe-repositories --repository-names "$REPO" --region "$REGION" >/dev/null 2>&1 || \
+    aws ecr create-repository --repository-name "$REPO" --region "$REGION" \
+      --image-scanning-configuration scanOnPush=true >/dev/null
 
+  echo "▶ Building $NAME ($IMAGE)..."
+  docker build -t "$IMAGE" --platform linux/amd64 --build-arg APP_MODULE="$MODULE" -f Dockerfile .
   docker push "$IMAGE"
-  echo "✓ $AGENT_HYPHEN pushed"
+  echo "✓ $NAME pushed"
   echo ""
 done
 
@@ -82,21 +86,23 @@ kubectl patch application platform-root -n argocd --type merge -p "$PATCH" \
   && echo "✓ ArgoCD application patched with imageTag=$IMAGE_TAG" \
   || echo "  ⚠ ArgoCD patch failed — falling back to direct kubectl rollout"
 
-# Also directly update the deployments as a fallback (ArgoCD self-heals to match)
-echo "▶ Updating agent deployments directly..."
-for agent in research-agent data-agent; do
-  kubectl set image deployment/"$agent" \
-    agent="$ECR_REPO/otel-agents/$agent:$IMAGE_TAG" \
-    -n agents 2>/dev/null || true
-done
-echo "✓ Agent deployments updated"
-
-# Trigger ArgoCD sync to reconcile
+# Trigger ArgoCD sync to reconcile, then wait for the new pods.
 kubectl annotate application platform-root -n argocd \
   argocd.argoproj.io/refresh=hard --overwrite 2>/dev/null || true
+
+echo "▶ Waiting for the new images to roll out..."
+for i in $(seq 1 60); do
+  CURRENT=$(kubectl get deploy -n agents -l app.kubernetes.io/component=agent \
+    -o jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image}{"\n"}{end}' 2>/dev/null | grep -c ":$IMAGE_TAG$" || true)
+  [ "$CURRENT" -ge 3 ] && break
+  sleep 5
+done
+kubectl rollout status deployment -n agents -l app.kubernetes.io/component=agent --timeout=300s
+kubectl rollout status deployment/eval-exporter -n observability --timeout=300s 2>/dev/null || \
+  echo "  (eval-exporter not ready yet; check: kubectl get pods -n observability -l app=eval-exporter)"
 
 echo ""
 echo "============================================================"
 echo " ✅ Done — images pushed to ECR with tag: $IMAGE_TAG"
-echo " Agent deployments updated. ArgoCD will reconcile shortly."
+echo " Agents and exporter rolled out. Next: ./scripts/setup-evaluation.sh"
 echo "============================================================"

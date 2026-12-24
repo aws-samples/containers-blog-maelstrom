@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eval-exporter
+  namespace: observability
+  labels:
+    app: eval-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: eval-exporter
+  template:
+    metadata:
+      labels:
+        app: eval-exporter
+    spec:
+      containers:
+        - name: exporter
+          # Same image as the agents; APP_MODULE selects the exporter app.
+          image: {{ if .Values.ecrRepo }}{{ .Values.ecrRepo }}/agent-eval/eval-exporter:{{ .Values.imageTag }}{{ else }}eval-exporter:{{ .Values.imageTag }}{{ end }}
+          env:
+            - name: APP_MODULE
+              value: metrics.exporter.app
+            - name: LANGFUSE_HOST
+              value: http://langfuse-web.observability:3000
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: langfuse-api-keys, key: LANGFUSE_PUBLIC_KEY }
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: langfuse-api-keys, key: LANGFUSE_SECRET_KEY }
+            - name: WINDOW_MINUTES
+              value: "{{ .Values.windowMinutes }}"
+            - name: POLL_SECONDS
+              value: "{{ .Values.pollSeconds }}"
+            - name: THRESHOLDS_FILE
+              value: /etc/eval/thresholds.json
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /health, port: 8080 }
+          volumeMounts:
+            - name: thresholds
+              mountPath: /etc/eval
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+      volumes:
+        # Written by scripts/setup-evaluation.sh from evaluation.yaml.
+        - name: thresholds
+          configMap:
+            name: eval-thresholds
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eval-exporter
+  namespace: observability
+spec:
+  selector:
+    app: eval-exporter
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080

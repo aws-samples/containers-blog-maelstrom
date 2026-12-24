@@ -43,38 +43,7 @@ resource "aws_eks_pod_identity_association" "bifrost" {
 }
 
 # ---------------------------------------------------------------
-# Agent IAM — agents do NOT need Bedrock permissions.
-# They talk to Bifrost over HTTP; Bifrost handles model calls.
-# This role is left for any future agent-specific AWS permissions
-# (e.g. S3 access for tool results, DynamoDB for memory).
+# Agents need no AWS permissions: they call Bifrost over HTTP, and
+# Bifrost holds the only Bedrock credentials. Add a Pod Identity
+# association here if an agent tool needs AWS access later.
 # ---------------------------------------------------------------
-resource "aws_iam_role" "agents" {
-  name = "${var.cluster_name}-agents"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Principal = {
-        Service = "pods.eks.amazonaws.com"
-      }
-      Action = ["sts:AssumeRole", "sts:TagSession"]
-    }]
-  })
-}
-
-# No Bedrock policy attached — agents call Bifrost, not Bedrock.
-
-resource "aws_eks_pod_identity_association" "research_agent" {
-  cluster_name    = module.eks.cluster_name
-  namespace       = "agents"
-  service_account = "research-agent-sa"
-  role_arn        = aws_iam_role.agents.arn
-}
-
-resource "aws_eks_pod_identity_association" "data_agent" {
-  cluster_name    = module.eks.cluster_name
-  namespace       = "agents"
-  service_account = "data-agent-sa"
-  role_arn        = aws_iam_role.agents.arn
-}

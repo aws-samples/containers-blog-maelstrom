@@ -1,0 +1,4 @@
+apiVersion: v2
+name: agent-eval-metrics
+version: 1.0.0
+description: Evaluation metrics exporter and the Grafana dashboard

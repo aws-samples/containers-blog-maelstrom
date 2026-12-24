@@ -12,11 +12,14 @@ RUN apt-get update \
 COPY image-build/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy all agent code (shared + individual agents)
+# Copy all agent code (shared + individual agents) and the metrics exporter
 COPY agents/ ./agents/
+COPY metrics/ ./metrics/
 
-ARG AGENT_MODULE=research_agent
-ENV AGENT_MODULE=${AGENT_MODULE}
+# APP_MODULE picks which FastAPI app this image runs, e.g.
+#   agents.support_agent.app   or   metrics.exporter.app
+ARG APP_MODULE=agents.support_agent.app
+ENV APP_MODULE=${APP_MODULE}
 
 # PYTHONPATH=/app ensures `from agents.shared.otel_bootstrap import init_telemetry` resolves
 ENV PYTHONPATH=/app
@@ -27,4 +30,5 @@ ENV BIFROST_MODEL_ALIAS=bedrock/us.anthropic.claude-sonnet-5
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "uvicorn agents.${AGENT_MODULE}.app:app --host 0.0.0.0 --port 8080"]
+# Listens on all interfaces inside the pod; reachable only through a ClusterIP Service.
+CMD ["sh", "-c", "uvicorn ${APP_MODULE}:app --host 0.0.0.0 --port 8080"]

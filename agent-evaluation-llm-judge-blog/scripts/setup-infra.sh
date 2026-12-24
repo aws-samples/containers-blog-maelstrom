@@ -4,10 +4,11 @@ set -euo pipefail
 #####################################################################
 # setup-infra.sh
 # Provisions infrastructure and bootstraps ArgoCD which then manages
-# all workloads (agents, OTEL Collector, Langfuse, Bifrost) via GitOps.
+# all workloads (agents, Bifrost, Langfuse, OTel Collector, metrics
+# exporter, Grafana) via GitOps.
 #
 # What this script does:
-#   1. Terraform: VPC, EKS cluster (Auto Mode), Pod Identity
+#   1. Terraform: VPC, EKS cluster (Auto Mode), Pod Identity, AMP workspace
 #   2. Configures kubectl
 #   3. Bootstraps ArgoCD
 #   4. Generates credentials (no secrets committed to git)
@@ -19,7 +20,10 @@ set -euo pipefail
 # Prerequisites:
 #   - AWS CLI v2 configured with credentials
 #   - Terraform >= 1.5
-#   - kubectl, helm 3.x
+#   - kubectl
+#
+# Safe to re-run: existing credentials are kept (regenerating them would lock
+# Langfuse out of its own Postgres/ClickHouse data).
 #####################################################################
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +34,7 @@ CLUSTER_NAME="$EKS_CLUSTER_NAME"
 REGION="$AWS_REGION"
 
 echo "============================================================"
-echo " OTEL Agent Observability — Infrastructure Setup"
+echo " Agent Evaluation (LLM-as-a-judge) — Infrastructure Setup"
 echo "============================================================"
 echo " Cluster:  $CLUSTER_NAME"
 echo " Region:   $REGION"
@@ -41,7 +45,7 @@ echo ""
 # Step 1: Provision EKS cluster + networking + IAM
 # ---------------------------------------------------------------
 echo "▶ [1/5] Provisioning EKS cluster and AWS resources..."
-echo "         (EKS Auto Mode, Pod Identity)"
+echo "         (EKS Auto Mode, Pod Identity, Amazon Managed Service for Prometheus)"
 echo ""
 
 cd "$ROOT_DIR/terraform/cluster"
@@ -57,6 +61,7 @@ terraform apply -auto-approve tfplan
 
 export EKS_CLUSTER_NAME=$(terraform output -raw cluster_name)
 EKS_VERSION=$(terraform output -raw eks_version)
+AMP_ENDPOINT=$(terraform output -raw amp_endpoint)
 
 echo ""
 echo "✓ EKS cluster provisioned: $EKS_CLUSTER_NAME (v$EKS_VERSION, Auto Mode)"
@@ -113,8 +118,25 @@ echo ""
 #   2. langfuse-api-keys   → read by agents (Pattern 1) and the collector
 #   3. LANGFUSE_AUTH_TOKEN → base64(publicKey:secretKey) for OTLP Basic auth
 # ---------------------------------------------------------------
-echo "▶ [4/5] Generating credentials (Langfuse, Postgres, ClickHouse, MinIO)..."
+echo "▶ [4/5] Generating credentials (Langfuse, Postgres, ClickHouse, MinIO, Grafana)..."
 echo ""
+
+# Namespaces must exist before we create Secrets in them.
+kubectl create ns observability 2>/dev/null || true
+kubectl create ns agents 2>/dev/null || true
+
+secret_exists() { kubectl get secret "$1" -n "$2" >/dev/null 2>&1; }
+
+if secret_exists langfuse-secrets observability; then
+  echo "  Credentials already exist; keeping them (re-run)."
+  # Older deployments lack ENCRYPTION_KEY, which LLM-as-a-judge needs.
+  if [ -z "$(kubectl get secret langfuse-secrets -n observability -o jsonpath='{.data.ENCRYPTION_KEY}')" ]; then
+    kubectl patch secret langfuse-secrets -n observability --type merge \
+      -p "{\"stringData\":{\"ENCRYPTION_KEY\":\"$(openssl rand -hex 32)\"}}" >/dev/null
+    kubectl rollout restart deployment/langfuse-web deployment/langfuse-worker -n observability 2>/dev/null || true
+    echo "  ✓ Added ENCRYPTION_KEY to langfuse-secrets"
+  fi
+else
 
 rand()      { openssl rand -hex 24; }          # generic 48-char hex secret
 rand_short(){ openssl rand -hex 8; }           # short suffix
@@ -134,10 +156,7 @@ MINIO_PASSWORD=$(rand)
 ADMIN_PASSWORD="$(rand_short)$(rand_short)Aa1!"   # satisfies complexity rules
 
 DATABASE_URL="postgresql://langfuse:${PG_PASSWORD}@langfuse-postgres:5432/langfuse"
-
-# Namespaces must exist before we create Secrets in them.
-kubectl create ns observability 2>/dev/null || true
-kubectl create ns agents 2>/dev/null || true
+ENCRYPTION_KEY=$(openssl rand -hex 32)   # 256-bit; encrypts stored LLM connection keys
 
 echo "  Writing Langfuse backing-store secret (langfuse-secrets)..."
 kubectl create secret generic langfuse-secrets \
@@ -151,6 +170,7 @@ kubectl create secret generic langfuse-secrets \
   --from-literal=LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY="$MINIO_PASSWORD" \
   --from-literal=MINIO_ROOT_USER="$MINIO_USER" \
   --from-literal=MINIO_ROOT_PASSWORD="$MINIO_PASSWORD" \
+  --from-literal=ENCRYPTION_KEY="$ENCRYPTION_KEY" \
   --dry-run=client -o yaml | kubectl apply -f -
 
 echo "  Writing Langfuse headless-init keys (langfuse-init-keys)..."
@@ -171,6 +191,14 @@ for NS in observability agents; do
     --dry-run=client -o yaml | kubectl apply -f -
 done
 echo "✓ Credentials generated (admin password stored in langfuse-init-keys)"
+fi
+
+if ! secret_exists grafana-admin observability; then
+  kubectl create secret generic grafana-admin -n observability \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -hex 16)" >/dev/null
+  echo "✓ Grafana admin password generated (Secret grafana-admin)"
+fi
 echo ""
 
 # ---------------------------------------------------------------
@@ -178,6 +206,10 @@ echo ""
 # ---------------------------------------------------------------
 echo "▶ [5/5] Deploying ArgoCD root Application (syncs all workloads)..."
 echo ""
+
+# The root app's first comparison fails ("connection refused") if the repo
+# server is not ready yet, and Argo CD only retries after ~3 minutes.
+kubectl rollout status deployment/argocd-repo-server -n argocd --timeout=600s
 
 kubectl apply -f - <<EOF
 apiVersion: argoproj.io/v1alpha1
@@ -206,6 +238,9 @@ spec:
         # Model alias agents send to Bifrost / Langfuse records (from config.env).
         - name: agents.modelAlias
           value: "$BIFROST_MODEL_ALIAS"
+        # AMP workspace endpoint for the collector (remote write) and Grafana (query).
+        - name: amp.endpoint
+          value: "$AMP_ENDPOINT"
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:
@@ -217,6 +252,7 @@ spec:
 EOF
 
 echo "  Waiting for ArgoCD to sync all applications..."
+kubectl annotate application platform-root -n argocd argocd.argoproj.io/refresh=hard --overwrite >/dev/null
 sleep 10
 
 echo ""
@@ -339,13 +375,15 @@ echo " Cluster:     $EKS_CLUSTER_NAME (EKS v$EKS_VERSION, Auto Mode)"
 echo " Region:      $REGION"
 echo " ArgoCD:      kubectl port-forward svc/argocd-server -n argocd 8080:443"
 echo " Langfuse:    kubectl port-forward svc/langfuse-web -n observability 3000:3000"
+echo " Grafana:     kubectl port-forward svc/grafana -n observability 3001:80"
+echo " AMP:         $AMP_ENDPOINT"
 echo ""
 echo " ArgoCD manages all workloads:"
 echo "   • agents (namespace: agents)"
 echo "   • bifrost (namespace: observability) — shared LLM gateway"
 echo "   • langfuse (namespace: observability)"
-echo "   • otel-collector (namespace: observability) — Pattern 2 only"
+echo "   • otel-collector (namespace: observability) — metrics to AMP"
+echo "   • eval-metrics, grafana (namespace: observability)"
 echo ""
-echo " Verify observability:"
-echo "   ./scripts/verify-observability.sh"
+echo " Next: ./scripts/setup-agents.sh, then ./scripts/setup-evaluation.sh"
 echo ""

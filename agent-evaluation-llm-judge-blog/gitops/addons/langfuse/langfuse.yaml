@@ -30,6 +30,11 @@ data:
   LANGFUSE_INIT_PROJECT_NAME: "agent-observability"
   LANGFUSE_INIT_USER_EMAIL: "admin@agent-observability.local"
   LANGFUSE_INIT_USER_NAME: "Admin"
+  # LLM-as-a-judge: Langfuse blocks LLM connections to private IPs (SSRF
+  # protection). Allow only the in-cluster Bifrost gateway, which is how judge
+  # calls reach Amazon Bedrock. ENCRYPTION_KEY (needed to store the
+  # connection) is generated into the langfuse-secrets Secret by setup-infra.sh.
+  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: "bifrost.observability,bifrost.observability.svc,bifrost.observability.svc.cluster.local"
   # NOTE: All credentials are intentionally NOT stored here. They are
   # generated at deploy time by scripts/setup-infra.sh and injected into
   # the Secrets below (langfuse-secrets, langfuse-init-keys, langfuse-api-keys).

@@ -1,5 +1,7 @@
-# OTEL Collector — Pattern 2 (Centralized)
-# Receives OTLP from data-agent and Bifrost, forwards all traces to Langfuse.
+# OTel Collector
+#   traces:  OTLP in -> Langfuse (available to agents that use the centralized pattern)
+#   metrics: scrapes the evaluation exporter -> remote write to Amazon Managed
+#            Service for Prometheus, signed with SigV4 (EKS Pod Identity).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -21,6 +23,9 @@ spec:
         image:
           repository: otel/opentelemetry-collector-contrib
           tag: "0.104.0"
+        serviceAccount:
+          create: true
+          name: otel-collector-opentelemetry-collector
         extraEnvs:
           - name: LANGFUSE_AUTH_TOKEN
             valueFrom:
@@ -29,6 +34,13 @@ spec:
                 key: LANGFUSE_AUTH_TOKEN
         config:
           receivers:
+            prometheus:
+              config:
+                scrape_configs:
+                  - job_name: eval-exporter
+                    scrape_interval: 30s
+                    static_configs:
+                      - targets: ["eval-exporter.{{ .Values.namespaces.observability }}:8080"]
             otlp:
               protocols:
                 grpc: { endpoint: "0.0.0.0:4317" }
@@ -38,6 +50,12 @@ spec:
               timeout: 5s
               send_batch_size: 256
           exporters:
+            prometheusremotewrite/amp:
+              endpoint: "{{ .Values.amp.endpoint }}api/v1/remote_write"
+              auth:
+                authenticator: sigv4auth
+              resource_to_telemetry_conversion:
+                enabled: false
             otlphttp/langfuse:
               endpoint: "http://langfuse-web.{{ .Values.namespaces.observability }}:3000/api/public/otel"
               headers:
@@ -46,9 +64,16 @@ spec:
           extensions:
             health_check:
               endpoint: "0.0.0.0:13133"
+            sigv4auth:
+              region: "{{ .Values.region }}"
+              service: aps
           service:
-            extensions: [health_check]
+            extensions: [health_check, sigv4auth]
             pipelines:
+              metrics:
+                receivers: [prometheus]
+                processors: [batch]
+                exporters: [prometheusremotewrite/amp]
               traces:
                 receivers: [otlp]
                 processors: [batch]
