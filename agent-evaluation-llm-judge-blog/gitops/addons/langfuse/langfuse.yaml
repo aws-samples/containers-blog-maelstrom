@@ -1,0 +1,433 @@
+##########################################################################
+# Langfuse v3 — Full stack: Web + Worker + Postgres + ClickHouse + Redis + MinIO
+# Adapted from: sample-agent-platform-on-eks/gitops/addons/charts/langfuse
+##########################################################################
+
+# ─── ConfigMap (non-secret configuration) ─────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: langfuse-config
+  namespace: observability
+data:
+  NEXTAUTH_URL: "http://langfuse.observability:3000"
+  TELEMETRY_ENABLED: "false"
+  NODE_ENV: "production"
+  CLICKHOUSE_URL: "http://langfuse-clickhouse:8123"
+  CLICKHOUSE_MIGRATION_URL: "clickhouse://langfuse-clickhouse:9000"
+  CLICKHOUSE_USER: "default"
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_CONNECTION_STRING: "redis://langfuse-redis:6379"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: "langfuse"
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: "us-east-1"
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: "http://langfuse-minio:9000"
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  # OTEL ingestion + headless init (non-secret metadata only)
+  LANGFUSE_ENABLE_OTEL_INGESTION: "true"
+  LANGFUSE_INIT_ORG_ID: "seed-org-agent-obs"
+  LANGFUSE_INIT_ORG_NAME: "Agent Observability"
+  LANGFUSE_INIT_PROJECT_ID: "seed-project-agent-obs"
+  LANGFUSE_INIT_PROJECT_NAME: "agent-observability"
+  LANGFUSE_INIT_USER_EMAIL: "admin@agent-observability.local"
+  LANGFUSE_INIT_USER_NAME: "Admin"
+  # NOTE: All credentials are intentionally NOT stored here. They are
+  # generated at deploy time by scripts/setup-infra.sh and injected into
+  # the Secrets below (langfuse-secrets, langfuse-init-keys, langfuse-api-keys).
+  # ArgoCD ignores the `data` field of these Secrets (see the langfuse
+  # Application's ignoreDifferences) so self-heal never reverts them to
+  # placeholders. The secret-holding env vars that used to live in this
+  # ConfigMap (LANGFUSE_INIT_PROJECT_PUBLIC_KEY/SECRET_KEY,
+  # LANGFUSE_INIT_USER_PASSWORD) now come from the langfuse-init-keys Secret.
+# ─── Credentials Secrets are intentionally NOT defined in git ─────────────
+# The following Secrets are created out-of-band by scripts/setup-infra.sh with
+# randomly generated values BEFORE the ArgoCD root app syncs:
+#   • langfuse-secrets    (DATABASE_URL, POSTGRES_PASSWORD, NEXTAUTH_SECRET,
+#                          SALT, CLICKHOUSE_PASSWORD, MINIO_ROOT_USER/PASSWORD,
+#                          LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID/SECRET_ACCESS_KEY)
+#   • langfuse-init-keys  (LANGFUSE_INIT_PROJECT_PUBLIC_KEY/SECRET_KEY,
+#                          LANGFUSE_INIT_USER_PASSWORD)
+#   • langfuse-api-keys   (LANGFUSE_PUBLIC_KEY/SECRET_KEY/AUTH_TOKEN) in both the
+#                          observability and agents namespaces
+#
+# They are deliberately absent from the GitOps source so ArgoCD does NOT manage
+# their data. `ignoreDifferences` is not sufficient: with automated self-heal
+# ArgoCD still re-applies the manifest's desired state on every sync, which
+# reverts generated values back to placeholders. Leaving the Secrets out of git
+# entirely is the only reliable way to keep the generated credentials (and no
+# secret values are committed to the repo).
+---
+# ─── Langfuse Web Deployment ──────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: langfuse-web
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-web
+  template:
+    metadata:
+      labels:
+        app: langfuse-web
+        app.kubernetes.io/name: langfuse
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z langfuse-postgres 5432; do sleep 2; done']
+      containers:
+        - name: langfuse
+          image: langfuse/langfuse:3
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: langfuse-config
+            - secretRef:
+                name: langfuse-secrets
+            - secretRef:
+                name: langfuse-init-keys
+          env:
+            - name: HOSTNAME
+              value: "0.0.0.0"
+          resources:
+            # Langfuse v3's Next.js boot is CPU- and memory-heavy. On a shared
+            # c6a.large (2 vCPU / ~3Gi allocatable) it was starved at startup:
+            # MCP feature registration stalled and the HTTP server never bound
+            # before the probes gave up, needing a manual pod restart. Request
+            # 2 vCPU / 2Gi (limit 2 vCPU / 4Gi) — these exceed a c6a.large's
+            # allocatable, so EKS Auto Mode provisions a larger node (e.g.
+            # c6a.xlarge) where langfuse-web runs with real, dedicated headroom
+            # and boots cleanly on the first try.
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          # Langfuse's /api/public/health pings Postgres, ClickHouse and Redis and
+          # can take several seconds. The default probe timeout is 1s, which caused
+          # the container to be repeatedly killed ("context deadline exceeded") even
+          # while healthy. Give the probes generous timeouts and liveness slack.
+          startupProbe:
+            httpGet:
+              path: /api/public/health
+              port: 3000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 20
+            failureThreshold: 60
+          # Liveness must be lenient: /api/public/health does deep dependency
+          # checks (Postgres + ClickHouse + Redis) that can spike over 10s under
+          # load. A tight liveness probe was repeatedly killing a HEALTHY pod
+          # ("context deadline exceeded"), which flapped the OTLP endpoint and
+          # dropped trace ingestion. Only restart on sustained failure (~10 min).
+          livenessProbe:
+            httpGet:
+              path: /api/public/health
+              port: 3000
+            periodSeconds: 30
+            timeoutSeconds: 20
+            failureThreshold: 20
+          readinessProbe:
+            httpGet:
+              path: /api/public/health
+              port: 3000
+            periodSeconds: 15
+            timeoutSeconds: 20
+            failureThreshold: 6
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-web
+  namespace: observability
+spec:
+  selector:
+    app: langfuse-web
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+# ─── Langfuse Worker ──────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: langfuse-worker
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-worker
+  template:
+    metadata:
+      labels:
+        app: langfuse-worker
+        app.kubernetes.io/name: langfuse
+    spec:
+      containers:
+        - name: worker
+          image: langfuse/langfuse-worker:3
+          envFrom:
+            - configMapRef:
+                name: langfuse-config
+            - secretRef:
+                name: langfuse-secrets
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+---
+# ─── PostgreSQL ───────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: langfuse-postgres
+  namespace: observability
+spec:
+  serviceName: langfuse-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-postgres
+  template:
+    metadata:
+      labels:
+        app: langfuse-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: langfuse
+            - name: POSTGRES_USER
+              value: langfuse
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-secrets
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-postgres
+  namespace: observability
+spec:
+  selector:
+    app: langfuse-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+# ─── ClickHouse ───────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: langfuse-clickhouse
+  namespace: observability
+spec:
+  serviceName: langfuse-clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-clickhouse
+  template:
+    metadata:
+      labels:
+        app: langfuse-clickhouse
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.12
+          ports:
+            - containerPort: 8123
+            - containerPort: 9000
+          env:
+            - name: CLICKHOUSE_DB
+              value: default
+            - name: CLICKHOUSE_USER
+              value: default
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-secrets
+                  key: CLICKHOUSE_PASSWORD
+          volumeMounts:
+            - name: clickhouse-data
+              mountPath: /var/lib/clickhouse
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: clickhouse-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-clickhouse
+  namespace: observability
+spec:
+  selector:
+    app: langfuse-clickhouse
+  ports:
+    - name: http
+      port: 8123
+      targetPort: 8123
+    - name: native
+      port: 9000
+      targetPort: 9000
+---
+# ─── Redis ────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: langfuse-redis
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-redis
+  template:
+    metadata:
+      labels:
+        app: langfuse-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--maxmemory-policy", "noeviction"]
+          ports:
+            - containerPort: 6379
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-redis
+  namespace: observability
+spec:
+  selector:
+    app: langfuse-redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+# ─── MinIO (S3-compatible blob storage) ───────────────────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: langfuse-minio
+  namespace: observability
+spec:
+  serviceName: langfuse-minio
+  replicas: 1
+  selector:
+    matchLabels:
+      app: langfuse-minio
+  template:
+    metadata:
+      labels:
+        app: langfuse-minio
+    spec:
+      # Bitnami MinIO runs as non-root uid 1001; fsGroup lets it write the PVC.
+      securityContext:
+        fsGroup: 1001
+      containers:
+        - name: minio
+          # MinIO removed its community images from Docker Hub (Sept 2026) and
+          # stopped publishing pre-built community binaries, so
+          # docker.io/minio/minio:latest no longer resolves (ImagePullBackOff:
+          # "repository does not exist"). quay.io/minio/* now requires auth.
+          # Use Bitnami's archived (free) image, which is still anonymously
+          # pullable from Docker Hub. Its entrypoint is env-driven (no `server`
+          # args), data lives under /bitnami/minio/data, and MINIO_DEFAULT_BUCKETS
+          # creates the langfuse bucket on first boot (replacing the mc init job).
+          image: bitnamilegacy/minio:2025.4.22
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-secrets
+                  key: MINIO_ROOT_USER
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: langfuse-secrets
+                  key: MINIO_ROOT_PASSWORD
+            - name: MINIO_DEFAULT_BUCKETS
+              value: "langfuse"
+          ports:
+            - containerPort: 9000
+            - containerPort: 9001
+          volumeMounts:
+            - name: minio-data
+              mountPath: /bitnami/minio/data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: minio-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langfuse-minio
+  namespace: observability
+spec:
+  selector:
+    app: langfuse-minio
+  ports:
+    - name: api
+      port: 9000
+      targetPort: 9000
+    - name: console
+      port: 9001
+      targetPort: 9001
+# NOTE: The former MinIO bucket-init Job (minio/mc) is gone. The Bitnami MinIO
+# image creates the `langfuse` bucket on first boot via MINIO_DEFAULT_BUCKETS,
+# so no separate mc client image or PostSync hook is needed.
