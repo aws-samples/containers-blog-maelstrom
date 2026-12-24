@@ -10,7 +10,9 @@ metadata:
   name: langfuse-config
   namespace: observability
 data:
-  NEXTAUTH_URL: "http://langfuse.observability:3000"
+  # Browser access is through `kubectl port-forward svc/langfuse-web 3000:3000`;
+  # sign-in redirects go to this URL, so it must be the local address.
+  NEXTAUTH_URL: "http://localhost:3000"
   TELEMETRY_ENABLED: "false"
   NODE_ENV: "production"
   CLICKHOUSE_URL: "http://langfuse-clickhouse:8123"

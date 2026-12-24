@@ -27,8 +27,9 @@ import logging
 import os
 from typing import Any, Callable, Sequence
 
-from fastapi import FastAPI, HTTPException
-from opentelemetry import trace
+from fastapi import FastAPI, HTTPException, Request
+from opentelemetry import context as otel_context
+from opentelemetry import propagate, trace
 from pydantic import BaseModel
 from strands import Agent
 from strands.models.openai import OpenAIModel
@@ -98,13 +99,14 @@ def create_agent_app(
         return {"status": "healthy", "agent": agent_name}
 
     @app.post("/invoke", response_model=InvokeResponse)
-    def invoke(request: InvokeRequest):
-        # Name the trace after the agent only when this request starts the
-        # trace. A delegated call (orchestrator -> specialist) joins the
-        # caller's trace and must not rename it.
-        is_root = not trace.get_current_span().get_span_context().is_valid
+    def invoke(request: InvokeRequest, http_request: Request):
+        # Continue the caller's trace if it sent a W3C traceparent header
+        # (orchestrator -> specialist). Only a request that starts a new trace
+        # names the trace after its agent.
+        parent = propagate.extract(dict(http_request.headers))
+        is_root = not trace.get_current_span(parent).get_span_context().is_valid
 
-        with _tracer.start_as_current_span(f"{agent_name}.request") as span:
+        with _tracer.start_as_current_span(f"{agent_name}.request", context=parent) as span:
             if is_root:
                 span.set_attribute("langfuse.trace.name", agent_name)
             span.set_attribute("agent.name", agent_name)
@@ -128,7 +130,13 @@ def create_agent_app(
                 },
             )
             try:
-                result = agent(request.query)
+                # Strands runs tools on another thread, where the OpenTelemetry
+                # context is empty. Pass it along so tools that call other
+                # agents can keep the trace (see orchestrator_agent).
+                result = agent(
+                    request.query,
+                    invocation_state={"otel_context": otel_context.get_current()},
+                )
             except Exception as exc:  # surfaced to the caller as HTTP 500
                 logger.error("Agent invocation failed: %s", exc)
                 span.set_attribute("langfuse.observation.level", "ERROR")
