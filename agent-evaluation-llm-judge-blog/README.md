@@ -23,6 +23,7 @@ vi config.env
 
 # 3. Build and deploy the agents and the metrics exporter
 ./scripts/setup-agents.sh
+./scripts/verify-observability.sh   # optional: pods up, one test request, trace in Langfuse
 
 # 4. Turn on evaluation from evaluation/evaluation.yaml
 ./scripts/setup-evaluation.sh
@@ -156,6 +157,34 @@ kubectl port-forward svc/argocd-server -n argocd 8080:443
 │   └── bootstrap/             # Argo CD, gp3 StorageClass
 └── scripts/                   # setup-*, generate-traffic, verify-*, teardown
 ```
+
+## Security notes
+
+- **No public endpoints.** Every service (agents, Bifrost, Langfuse, Grafana,
+  Argo CD) is a ClusterIP Service. Reach the consoles with `kubectl
+  port-forward`, which binds to localhost. Don't expose them with a
+  LoadBalancer or Ingress without adding authentication. The Bifrost dashboard
+  in particular has no login of its own in this sample.
+- **No credentials in Git.** `setup-infra.sh` generates the Langfuse, Postgres,
+  ClickHouse, MinIO and Grafana credentials and stores them as Kubernetes
+  Secrets. Re-runs keep the existing values.
+- **Least-privilege AWS access through EKS Pod Identity.** Only Bifrost can call
+  Amazon Bedrock. The OTel Collector can only remote-write to the sample's AMP
+  workspace, and Grafana can only query it. The agents and the exporter have no
+  AWS permissions.
+- **Judge connection allowlist.** Langfuse blocks LLM connections to private
+  addresses (SSRF protection). The sample allows only the in-cluster Bifrost
+  hostname (`LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST`). `ENCRYPTION_KEY`
+  encrypts the stored connection.
+- **Data sent to the judge.** Evaluators receive the user's request, the
+  agent's answer and its tool calls. Apply the same data-handling and redaction
+  rules you use for traces. The judge runs on Amazon Bedrock in your account.
+- **EKS API endpoint.** The cluster endpoint is public (IAM-authenticated), as in
+  the observability patterns sample. Restrict it with
+  `cluster_endpoint_public_access_cidrs` in `terraform/cluster/main.tf` if needed.
+- **Demo scope.** Single replicas, in-cluster Postgres/ClickHouse/MinIO with
+  EBS volumes, and floating `langfuse/langfuse:3` image tags. For production,
+  pin image versions, use managed data stores, and run 2+ replicas.
 
 ## Troubleshooting
 
